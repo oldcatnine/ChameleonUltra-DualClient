@@ -1,0 +1,274 @@
+diff --git a/firmware/application/Makefile b/firmware/application/Makefile
+index 2a754f3..b42008c 100644
+--- a/firmware/application/Makefile
++++ b/firmware/application/Makefile
+@@ -10,6 +10,9 @@ SRC_FILES += \
+   $(SRC_COMMON)/libc_nano_stubs.c \
+   $(PROJ_DIR)/app_main.c \
+   $(PROJ_DIR)/app_cmd.c \
++  $(PROJ_DIR)/sky_badge.c \
++  $(PROJ_DIR)/sky_badge_firmware.c \
++  $(PROJ_DIR)/sky_labels.c \
+   $(PROJ_DIR)/ble_main.c \
+   $(PROJ_DIR)/rfid_main.c \
+   $(PROJ_DIR)/settings.c \
+diff --git a/firmware/application/src/app_cmd.c b/firmware/application/src/app_cmd.c
+index 3633d24..55f4a65 100644
+--- a/firmware/application/src/app_cmd.c
++++ b/firmware/application/src/app_cmd.c
+@@ -9,6 +9,7 @@
+ #include "data_cmd.h"
+ #include "app_cmd.h"
+ #include "app_status.h"
++#include "sky_badge_firmware.h"
+ #include "battery_health.h"
+ #include "tag_persistence.h"
+ #include "nrf_pwr_mgmt.h"
+@@ -58,10 +59,14 @@ static data_frame_tx_t *cmd_processor_get_app_version(uint16_t cmd, uint16_t sta
+ 
+ 
+ static data_frame_tx_t *cmd_processor_get_git_version(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
++#if defined(PROJECT_CHAMELEON_ULTRA)
++    static uint8_t version[] = "SkyBadge-compatible-" GIT_VERSION;
++    return data_frame_make(cmd, STATUS_SUCCESS, sizeof(version) - 1, version);
++#else
+     return data_frame_make(cmd, STATUS_SUCCESS, strlen(GIT_VERSION), (uint8_t *)GIT_VERSION);
++#endif
+ }
+ 
+-
+ static data_frame_tx_t *cmd_processor_get_device_model(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+     uint8_t resp_data = hw_get_device_type();
+     return data_frame_make(cmd, STATUS_SUCCESS, sizeof(resp_data), &resp_data);
+@@ -179,6 +184,8 @@ static data_frame_tx_t *cmd_processor_get_battery_info(uint16_t cmd, uint16_t st
+     return data_frame_make(cmd, STATUS_SUCCESS, sizeof(payload), (uint8_t *)&payload);
+ }
+ 
++
++
+ static data_frame_tx_t *cmd_processor_get_battery_info_ex(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+     struct {
+         uint16_t voltage;
+@@ -3268,6 +3275,35 @@ static cmd_data_map_t m_data_cmd_map[] = {
+ 
+ #if defined(PROJECT_CHAMELEON_ULTRA)
+ 
++    {    9000, NULL, sky_badge_firmware_command, NULL },
++    {    9001, NULL, sky_badge_firmware_command, NULL },
++    {    9002, NULL, sky_badge_firmware_command, NULL },
++    {    9003, NULL, sky_badge_firmware_command, NULL },
++    {    9004, NULL, sky_badge_firmware_command, NULL },
++    {    9005, NULL, sky_badge_firmware_command, NULL },
++    {    9006, NULL, sky_badge_firmware_command, NULL },
++    {    9007, NULL, sky_badge_firmware_command, NULL },
++    {    9008, NULL, sky_badge_firmware_command, NULL },
++    {    9009, NULL, sky_badge_firmware_command, NULL },
++    {    9010, NULL, sky_badge_firmware_command, NULL },
++    {    9011, NULL, sky_badge_firmware_command, NULL },
++    {    9012, NULL, sky_badge_firmware_command, NULL },
++    {    9013, NULL, sky_label_firmware_command, NULL },
++    {    9014, NULL, sky_label_firmware_command, NULL },
++    {    9015, NULL, sky_label_firmware_command, NULL },
++    {    9016, NULL, sky_label_firmware_command, NULL },
++    {    9017, NULL, sky_label_firmware_command, NULL },
++    {    9018, NULL, cmd_processor_get_device_chip_id, NULL },
++    {    9019, NULL, sky_badge_get_device_info, NULL },
++    {    9020, NULL, cmd_processor_get_device_address, NULL },
++    {    9024, NULL, sky_label_firmware_command, NULL },
++    {    9102, NULL, sky_badge_firmware_command, NULL },
++    {    9104, NULL, sky_badge_firmware_command, NULL },
++    {    9105, NULL, sky_label_firmware_command, NULL },
++    {    9106, NULL, sky_label_firmware_command, NULL },
++    {    9107, NULL, sky_badge_firmware_command, NULL },
++    {    9108, NULL, sky_badge_firmware_command, NULL },
++
+     {    DATA_CMD_HF14A_SCAN,                   before_hf_reader_run,        cmd_processor_hf14a_scan,                    after_hf_reader_run    },
+     {    DATA_CMD_MF1_DETECT_SUPPORT,           before_hf_reader_run,        cmd_processor_mf1_detect_support,            after_hf_reader_run    },
+     {    DATA_CMD_MF1_DETECT_PRNG,              before_hf_reader_run,        cmd_processor_mf1_detect_prng,               after_hf_reader_run    },
+@@ -3432,6 +3468,16 @@ static void auto_response_data(data_frame_tx_t *resp) {
+ /**@brief Function to process data frame(cmd)
+  */
+ void on_data_frame_received(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
++#if defined(PROJECT_CHAMELEON_ULTRA)
++    // Commands using a normal NFC slot must see its own emulator and buffer.
++    if (tag_emulation_using_ndef() &&
++        (cmd == DATA_CMD_CHANGE_DEVICE_MODE || cmd == DATA_CMD_SET_ACTIVE_SLOT ||
++         cmd == DATA_CMD_SET_SLOT_TAG_TYPE || cmd == DATA_CMD_SET_SLOT_DATA_DEFAULT ||
++         cmd == DATA_CMD_SET_SLOT_ENABLE || cmd == DATA_CMD_DELETE_SLOT_SENSE_TYPE ||
++         (cmd >= 4000 && cmd < 5000) || (cmd >= 6000 && cmd < 7000))) {
++        sky_badge_firmware_unload();
++    }
++#endif
+     data_frame_tx_t *response = NULL;
+     bool is_cmd_support = false;
+     for (int i = 0; i < ARRAY_SIZE(m_data_cmd_map); i++) {
+diff --git a/firmware/application/src/rfid/nfctag/hf/nfc_mf0_ntag.c b/firmware/application/src/rfid/nfctag/hf/nfc_mf0_ntag.c
+index dcc7e43..0bf3242 100644
+--- a/firmware/application/src/rfid/nfctag/hf/nfc_mf0_ntag.c
++++ b/firmware/application/src/rfid/nfctag/hf/nfc_mf0_ntag.c
+@@ -1311,6 +1311,41 @@ typedef struct __attribute__((aligned(4))) {
+ }
+ nfc_tag_mf0_ntag_information_max_t;
+ 
++bool nfc_tag_mf0_ntag_use_ndef(const uint8_t uid[7], const uint8_t *ndef, uint16_t length) {
++    const tag_specific_type_t type = TAG_TYPE_NTAG_215;
++    static nfc_tag_mf0_ntag_information_max_t image;
++    const int config_page = get_first_cfg_page_by_tag_type(type);
++    const int version_page = get_version_page_by_tag_type(type);
++    if (length == 0 || length > (config_page - 4) * NFC_TAG_MF0_NTAG_DATA_SIZE) {
++        return false;
++    }
++    memset(&image, 0, sizeof(image));
++    memcpy(image.res_coll.uid, uid, 7);
++    image.res_coll.size = NFC_TAG_14A_UID_DOUBLE_SIZE;
++    image.res_coll.atqa[0] = 0x44;
++    image.config.mode_block_write = NFC_TAG_MF0_NTAG_WRITE_DENIED;
++    memcpy(image.memory[0], uid, 3);
++    image.memory[0][3] = 0x88 ^ uid[0] ^ uid[1] ^ uid[2];
++    memcpy(image.memory[1], uid + 3, 4);
++    image.memory[2][0] = uid[3] ^ uid[4] ^ uid[5] ^ uid[6];
++    image.memory[2][1] = 0x48;
++    const uint8_t capability[] = {0xe1, 0x10, 0x3f, 0x0f};
++    memcpy(image.memory[3], capability, sizeof(capability));
++    memcpy((uint8_t *)image.memory + 4 * NFC_TAG_MF0_NTAG_DATA_SIZE, ndef, length);
++    image.memory[config_page][0] = 0x04;
++    image.memory[config_page][CONF_AUTH0_BYTE] = 0xff;
++    memset(image.memory[config_page + CONF_PWD_PAGE_OFFSET], 0xff, 4);
++    const uint8_t version[] = {
++        VERSION_FIXED_HEADER, VERSION_VENDOR_ID, NTAG_VERSION_PRODUCT_TYPE,
++        VERSION_PRODUCT_SUBTYPE_50pF, VERSION_MAJOR_PRODUCT, VERSION_MINOR_PRODUCT,
++        NTAG215_VERSION_STORAGE_SIZE, VERSION_PROTOCOL_TYPE,
++    };
++    memcpy((uint8_t *)image.memory + version_page * NFC_TAG_MF0_NTAG_DATA_SIZE,
++           version, sizeof(version));
++    tag_data_buffer_t buffer = {.length = sizeof(image), .buffer = (uint8_t *)&image};
++    return nfc_tag_mf0_ntag_data_loadcb(type, &buffer) > 0;
++}
++
+ // Initialized NTAG factory data
+ bool nfc_tag_mf0_ntag_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
+     // default ntag data
+diff --git a/firmware/application/src/rfid/nfctag/hf/nfc_mf0_ntag.h b/firmware/application/src/rfid/nfctag/hf/nfc_mf0_ntag.h
+index 01f417a..cb830a4 100644
+--- a/firmware/application/src/rfid/nfctag/hf/nfc_mf0_ntag.h
++++ b/firmware/application/src/rfid/nfctag/hf/nfc_mf0_ntag.h
+@@ -89,6 +89,7 @@ typedef struct {
+ int nfc_tag_mf0_ntag_data_loadcb(tag_specific_type_t type, tag_data_buffer_t *buffer);
+ int nfc_tag_mf0_ntag_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer);
+ bool nfc_tag_mf0_ntag_data_factory(uint8_t slot, tag_specific_type_t tag_type);
++bool nfc_tag_mf0_ntag_use_ndef(const uint8_t uid[7], const uint8_t *ndef, uint16_t length);
+ int nfc_tag_mf0_ntag_get_nr_pages_by_tag_type(tag_specific_type_t tag_type);
+ uint8_t *nfc_tag_mf0_ntag_get_counter_data_by_index(uint8_t index);
+ uint8_t *nfc_tag_mf0_ntag_get_version_data(void);
+diff --git a/firmware/application/src/rfid/nfctag/tag_emulation.c b/firmware/application/src/rfid/nfctag/tag_emulation.c
+index 1741789..0218bf2 100644
+--- a/firmware/application/src/rfid/nfctag/tag_emulation.c
++++ b/firmware/application/src/rfid/nfctag/tag_emulation.c
+@@ -30,6 +30,7 @@ NRF_LOG_MODULE_REGISTER();
+ 
+ // Is the logo in the analog card?
+ bool g_is_tag_emulating = false;
++static bool ndef_active;
+ 
+ static tag_specific_type_t tag_specific_type_old2new_lf_values[][2] = {TAG_SPECIFIC_TYPE_OLD2NEW_LF_VALUES};
+ static tag_specific_type_t tag_specific_type_old2new_hf_values[][2] = {TAG_SPECIFIC_TYPE_OLD2NEW_HF_VALUES};
+@@ -317,12 +318,21 @@ static void delete_data_by_tag_type(uint8_t slot, tag_sense_type_t sense_type) {
+     NRF_LOG_INFO("Slot %d delete sense type %d data, record count: %d", slot, sense_type, count);
+ }
+ 
++static void clear_ndef_handler(void) {
++    if (ndef_active) {
++        nfc_tag_14a_handler_t empty = {0};
++        nfc_tag_14a_set_handler(&empty);
++        ndef_active = false;
++    }
++}
++
+ /**
+  * Load the emulation card data data. Note that loading is just data operation,
+  * Start the analog card, please call tag_emulation_sense_run function, otherwise you will not sensor the field event
+  */
+ void tag_emulation_load_data(void) {
+     uint8_t slot = tag_emulation_get_slot();
++    clear_ndef_handler();
+     load_data_by_tag_type(slot, slotConfig.slots[slot].tag_hf);
+     load_data_by_tag_type(slot, slotConfig.slots[slot].tag_lf);
+ }
+@@ -332,7 +342,7 @@ void tag_emulation_load_data(void) {
+  */
+ void tag_emulation_save_data(void) {
+     uint8_t slot = tag_emulation_get_slot();
+-    save_data_by_tag_type(slot, slotConfig.slots[slot].tag_hf);
++    if (!ndef_active) save_data_by_tag_type(slot, slotConfig.slots[slot].tag_hf);
+     save_data_by_tag_type(slot, slotConfig.slots[slot].tag_lf);
+ }
+ 
+@@ -397,7 +407,8 @@ bool tag_emulation_factory_data(uint8_t slot, tag_specific_type_t tag_type) {
+ static void tag_emulation_sense_switch_all(bool enable) {
+     uint8_t slot = tag_emulation_get_slot();
+     // NRF_LOG_INFO("Slot %d tag type hf %d, lf %d", slot, slotConfig.slots[slot].tag_hf, slotConfig.slots[slot].tag_lf);
+-    if (enable && (slotConfig.slots[slot].enabled_hf) && (slotConfig.slots[slot].tag_hf != TAG_TYPE_UNDEFINED)) {
++    if (enable && (ndef_active || (slotConfig.slots[slot].enabled_hf &&
++                                   slotConfig.slots[slot].tag_hf != TAG_TYPE_UNDEFINED))) {
+         nfc_tag_14a_sense_switch(true);
+     } else {
+         nfc_tag_14a_sense_switch(false);
+@@ -422,8 +433,8 @@ void tag_emulation_sense_switch(tag_sense_type_t type, bool enable) {
+             APP_ERROR_CHECK(NRF_ERROR_INVALID_PARAM);
+             break;
+         case TAG_SENSE_HF:
+-            if (enable && (slotConfig.slots[slot].enabled_hf) &&
+-                    (slotConfig.slots[slot].tag_hf != TAG_TYPE_UNDEFINED)) {
++            if (enable && (ndef_active || (slotConfig.slots[slot].enabled_hf &&
++                    slotConfig.slots[slot].tag_hf != TAG_TYPE_UNDEFINED))) {
+                 nfc_tag_14a_sense_switch(true);
+             } else {
+                 nfc_tag_14a_sense_switch(false);
+@@ -555,6 +566,33 @@ void tag_emulation_sense_end(void) {
+     tag_emulation_sense_switch_all(false);
+ }
+ 
++bool tag_emulation_use_ndef(const uint8_t uid[7], const uint8_t *ndef, uint16_t length) {
++    if (g_is_tag_emulating) return false;
++    if (!ndef_active) tag_emulation_save_data();
++    nfc_tag_14a_sense_switch(false);
++    const bool loaded = nfc_tag_mf0_ntag_use_ndef(uid, ndef, length);
++    if (!loaded) {
++        tag_emulation_sense_switch(TAG_SENSE_HF, true);
++        return false;
++    }
++    ndef_active = true;
++    tag_emulation_sense_switch(TAG_SENSE_HF, true);
++    return true;
++}
++
++bool tag_emulation_using_ndef(void) {
++    return ndef_active;
++}
++
++void tag_emulation_end_ndef(void) {
++    if (!ndef_active) return;
++    nfc_tag_14a_sense_switch(false);
++    clear_ndef_handler();
++    const uint8_t slot = tag_emulation_get_slot();
++    load_data_by_tag_type(slot, slotConfig.slots[slot].tag_hf);
++    tag_emulation_sense_switch(TAG_SENSE_HF, true);
++}
++
+ /**
+  * Initialized tag emulation
+  */
+diff --git a/firmware/application/src/rfid/nfctag/tag_emulation.h b/firmware/application/src/rfid/nfctag/tag_emulation.h
+index f1e88c2..10fcba9 100644
+--- a/firmware/application/src/rfid/nfctag/tag_emulation.h
++++ b/firmware/application/src/rfid/nfctag/tag_emulation.h
+@@ -83,6 +83,9 @@ void tag_emulation_save(void);
+ void tag_emulation_load_data(void);
+ void tag_emulation_sense_run(void);
+ void tag_emulation_sense_end(void);
++bool tag_emulation_use_ndef(const uint8_t uid[7], const uint8_t *ndef, uint16_t length);
++bool tag_emulation_using_ndef(void);
++void tag_emulation_end_ndef(void);
+ 
+ // Farming response enable state switching package function
+ void tag_emulation_sense_switch(tag_sense_type_t type, bool enable);
